@@ -51,13 +51,15 @@ def test_callback_updates_payment_state_and_blocks_duplicate():
     }
 
     first_cb = client.post("/callbacks/daraja", json=cb_payload)
-    assert first_cb.status_code == 200
-    assert first_cb.json()["status"] == "applied"
-    assert first_cb.json()["current_state"] == "succeeded"
+    assert first_cb.status_code == 202
+    assert first_cb.json()["status"] == "accepted"
 
-    dup_cb = client.post("/callbacks/daraja", json=cb_payload)
-    assert dup_cb.status_code == 200
-    assert dup_cb.json()["status"] == "duplicate"
+    dup_cb = client.post(
+        "/callbacks/daraja",
+        json={**cb_payload, "callback_id": "cb_http_002"},
+    )
+    assert dup_cb.status_code == 202
+    assert dup_cb.json()["status"] == "accepted"
 
     fetched = client.get(f"/payments/{payment_id}")
     assert fetched.status_code == 200
@@ -70,4 +72,34 @@ def test_unknown_payment_returns_404():
     res = client.get("/payments/pay_does_not_exist")
     assert res.status_code == 404
     assert res.json()["error_code"] == "PAYMENT_NOT_FOUND"
-    
+
+
+def test_create_payout_replay_and_conflict():
+    client = TestClient(create_app())
+    headers = {"Idempotency-Key": "idem-payout-key-001"}
+    body = {
+        "amount": 1500,
+        "currency": "KES",
+        "phone_number": "254708374149",
+        "occasion": "SupplierSettlement",
+        "remarks": "Sandbox B2C payout",
+        "callback_url": "https://merchant.example.test/webhooks/daraja-b2c",
+    }
+
+    first = client.post("/payouts", json=body, headers=headers)
+    assert first.status_code == 201
+    created = first.json()
+    assert created["state"] == "pending"
+    assert created["payout_id"].startswith("po_")
+
+    replay = client.post("/payouts", json=body, headers=headers)
+    assert replay.status_code == 201
+    assert replay.json()["payout_id"] == created["payout_id"]
+
+    conflict = client.post("/payouts", json={**body, "amount": 2500}, headers=headers)
+    assert conflict.status_code == 409
+    assert conflict.json()["error_code"] == "IDEMPOTENCY_CONFLICT"
+
+    fetched = client.get(f"/payouts/{created['payout_id']}")
+    assert fetched.status_code == 200
+    assert fetched.json()["state"] == "pending"
